@@ -19,7 +19,7 @@ namespace PingWIN
         public static void ExportCsv(string path, IEnumerable<ScanResult> results)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("Adres IP;Status;Wykryto przez;Czas [ms];Nazwa DNS;MAC");
+            sb.AppendLine("Adres IP;Status;Wykryto przez;Czas [ms];Nazwa DNS;MAC;Producent");
             foreach (ScanResult r in results)
             {
                 sb.AppendLine(string.Join(";", new[]
@@ -29,7 +29,8 @@ namespace PingWIN
                     r.Method ?? string.Empty,
                     r.Rtt.HasValue ? r.Rtt.Value.ToString() : string.Empty,
                     r.HostName ?? string.Empty,
-                    r.Mac ?? string.Empty
+                    r.Mac ?? string.Empty,
+                    MacVendors.Lookup(r.Mac) ?? string.Empty
                 }.Select(CsvField)));
             }
             File.WriteAllText(path, sb.ToString(), Utf8Bom);
@@ -77,7 +78,7 @@ namespace PingWIN
                 + "<span class=\"occ\">Zajęte: " + occupied + "</span>"
                 + "<span class=\"free\">Wolne: " + free + "</span></div>");
             sb.AppendLine("<table><thead><tr><th>Adres IP</th><th>Status</th><th>Wykryto przez</th>"
-                + "<th>Czas</th><th>Nazwa DNS</th><th>MAC</th></tr></thead><tbody>");
+                + "<th>Czas</th><th>Nazwa DNS</th><th>MAC</th><th>Producent</th></tr></thead><tbody>");
 
             foreach (ScanResult r in results)
             {
@@ -89,6 +90,7 @@ namespace PingWIN
                   .Append("<td>").Append(r.Rtt.HasValue ? r.Rtt.Value + " ms" : "").Append("</td>")
                   .Append("<td>").Append(Html(r.HostName)).Append("</td>")
                   .Append("<td class=\"mono\">").Append(Html(r.Mac)).Append("</td>")
+                  .Append("<td>").Append(Html(MacVendors.Lookup(r.Mac))).Append("</td>")
                   .AppendLine("</tr>");
             }
 

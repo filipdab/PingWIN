@@ -40,6 +40,12 @@ namespace PingWIN
 
         private bool running;
 
+        private DataGridViewTextBoxColumn colMac;
+        private ToolStripMenuItem menuCopyMac;
+        private List<LocalSubnet> localSubnets = new List<LocalSubnet>();
+        private DateTime localSubnetsAtUtc = DateTime.MinValue;
+        private static readonly TimeSpan MacRefreshTime = TimeSpan.FromMinutes(10);
+
         private ScanView scanView;
         private FlowLayoutPanel tabBar;
         private Button tabMonitor;
@@ -64,7 +70,9 @@ namespace PingWIN
             ApplySettings();
             CreateTabs();
 
+            CreateMacColumn();
             LoadHosts();
+            _ = LoadMacVendorsAsync();
             UpdateButtons();
         }
 
@@ -95,6 +103,7 @@ namespace PingWIN
             colStatus.FillWeight = 20;
             colName.FillWeight = 15;
             colAddress.FillWeight = 15;
+            colMac.FillWeight = 14;
             colRtt.FillWeight = 8;
             colAvg.FillWeight = 8;
             colMinMax.FillWeight = 10;
@@ -498,6 +507,9 @@ namespace PingWIN
                     entry.RecordReply(IPStatus.TimedOut, 0, SlowThresholdMs);
                 else
                     entry.RecordReply(reply.Status, reply.RoundtripTime, SlowThresholdMs);
+
+                if (reply != null && reply.Status == IPStatus.Success)
+                    await UpdateMacAsync(entry, target);
             }
             catch (SocketException ex)
             {
@@ -559,6 +571,77 @@ namespace PingWIN
                 throw;
             }
             return entry.ResolvedAddress;
+        }
+
+        #endregion
+
+        #region Adresy MAC
+
+        /// <summary>Kolumna „MAC” za kolumną adresu i pozycja „Kopiuj adres MAC” w menu kontekstowym.</summary>
+        private void CreateMacColumn()
+        {
+            colMac = new DataGridViewTextBoxColumn
+            {
+                HeaderText = "MAC",
+                MinimumWidth = 110,
+                Name = "colMac",
+                ReadOnly = true,
+                SortMode = DataGridViewColumnSortMode.NotSortable,
+                FillWeight = 14
+            };
+            colMac.DefaultCellStyle.Font = new Font("Consolas", 9.75F);
+            grid.Columns.Insert(colAddress.Index + 1, colMac);
+
+            menuCopyMac = new ToolStripMenuItem("Kopiuj adres MAC")
+            {
+                ForeColor = menuCopy.ForeColor
+            };
+            menuCopyMac.Click += (s, e) =>
+            {
+                List<string> macs = SelectedHosts().Where(h => h.Mac != null)
+                    .Select(h => h.Mac + "\t" + (MacVendors.Lookup(h.Mac) ?? string.Empty)).ToList();
+                if (macs.Count > 0)
+                    Clipboard.SetText(string.Join(Environment.NewLine, macs));
+            };
+            gridMenu.Items.Insert(gridMenu.Items.IndexOf(menuCopy) + 1, menuCopyMac);
+        }
+
+        /// <summary>Baza producentów kart sieciowych – wczytywana / pobierana w tle przy starcie.</summary>
+        private async Task LoadMacVendorsAsync()
+        {
+            if (await MacVendors.PrepareAsync(Path.GetDirectoryName(settings.FilePath)))
+            {
+                foreach (DataGridViewRow row in grid.Rows)
+                    UpdateRow(row);
+                scanView.RefreshVendors();
+            }
+        }
+
+        /// <summary>
+        /// Odczyt adresu MAC przez ARP po udanym pingu – tylko w sieci lokalnej
+        /// i najwyżej raz na 10 minut na host (adres MAC zmienia się rzadko).
+        /// </summary>
+        private async Task UpdateMacAsync(HostEntry entry, IPAddress target)
+        {
+            if (target == null || target.AddressFamily != AddressFamily.InterNetwork)
+                return;
+            if (entry.Mac != null && DateTime.UtcNow - entry.MacCheckedUtc < MacRefreshTime)
+                return;
+
+            if (DateTime.UtcNow - localSubnetsAtUtc > TimeSpan.FromMinutes(1))
+            {
+                localSubnets = NetworkScanner.GetLocalSubnets();
+                localSubnetsAtUtc = DateTime.UtcNow;
+            }
+
+            uint key = IpRange.ToUInt(target);
+            if (!localSubnets.Any(s => s.Contains(key)))
+                return;
+
+            entry.MacCheckedUtc = DateTime.UtcNow;
+            string mac = await NetworkScanner.ResolveMacAsync(target);
+            if (mac != null)
+                entry.Mac = mac;
         }
 
         #endregion
@@ -663,6 +746,14 @@ namespace PingWIN
                 row.Cells[colName.Index].Value = h.Name;
             row.Cells[colAddress.Index].Value = h.Address;
             row.Cells[colAddress.Index].ToolTipText = h.ResolvedAddress != null ? h.ResolvedAddress.ToString() : string.Empty;
+            string vendor = MacVendors.Lookup(h.Mac);
+            row.Cells[colMac.Index].Value = h.Mac ?? "—";
+            row.Cells[colMac.Index].ToolTipText = h.Mac == null
+                ? "Adres MAC jest znany tylko dla hostów IPv4 z sieci lokalnej"
+                : vendor ?? "Producent nieznany";
+            Color macColor = h.Mac == null ? Theme.MutedText : vendor == MacVendors.RandomMacLabel ? Theme.Slow : Theme.Text;
+            row.Cells[colMac.Index].Style.ForeColor = macColor;
+            row.Cells[colMac.Index].Style.SelectionForeColor = macColor;
             row.Cells[colRtt.Index].Value = h.LastRtt.HasValue ? h.LastRtt + " ms" : "—";
             row.Cells[colAvg.Index].Value = hasData ? $"{h.AverageRtt:0} ms" : "—";
             row.Cells[colMinMax.Index].Value = hasData ? $"{h.MinRtt} / {h.MaxRtt} ms" : "—";

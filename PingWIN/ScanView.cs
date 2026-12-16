@@ -45,6 +45,7 @@ namespace PingWIN
         private readonly DataGridViewTextBoxColumn colRtt;
         private readonly DataGridViewTextBoxColumn colName;
         private readonly DataGridViewTextBoxColumn colMac;
+        private readonly DataGridViewTextBoxColumn colVendor;
 
         private List<ScanResult> results = new List<ScanResult>();
         private List<ScanResult> visible = new List<ScanResult>();
@@ -165,7 +166,8 @@ namespace PingWIN
             colMethod = MakeColumn("WYKRYTO PRZEZ", 12);
             colRtt = MakeColumn("CZAS", 9);
             colName = MakeColumn("NAZWA DNS", 30);
-            colMac = MakeColumn("MAC", 18);
+            colMac = MakeColumn("MAC", 16);
+            colVendor = MakeColumn("PRODUCENT", 20);
 
             grid = new DataGridView
             {
@@ -199,7 +201,7 @@ namespace PingWIN
             grid.DefaultCellStyle.SelectionBackColor = Theme.Surface;
             grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
             grid.DefaultCellStyle.Padding = new Padding(8, 0, 0, 0);
-            grid.Columns.AddRange(colIp, colStatus, colMethod, colRtt, colName, colMac);
+            grid.Columns.AddRange(colIp, colStatus, colMethod, colRtt, colName, colMac, colVendor);
             grid.CellValueNeeded += grid_CellValueNeeded;
             grid.CellFormatting += grid_CellFormatting;
             grid.CellMouseDown += grid_CellMouseDown;
@@ -208,6 +210,8 @@ namespace PingWIN
 
             var menuCopy = new ToolStripMenuItem("Kopiuj adresy");
             menuCopy.Click += (s, e) => CopySelectedAddresses();
+            var menuCopyMac = new ToolStripMenuItem("Kopiuj adresy MAC");
+            menuCopyMac.Click += (s, e) => CopySelectedMacs();
             var menuAdd = new ToolStripMenuItem("Dodaj do monitora");
             menuAdd.Click += (s, e) => AddToMonitor();
             var gridMenu = new ContextMenuStrip
@@ -217,7 +221,7 @@ namespace PingWIN
                 Font = new Font("Segoe UI", 9.75F),
                 Renderer = new ToolStripProfessionalRenderer(new DarkColorTable())
             };
-            gridMenu.Items.AddRange(new ToolStripItem[] { menuCopy, menuAdd });
+            gridMenu.Items.AddRange(new ToolStripItem[] { menuCopy, menuCopyMac, menuAdd });
             gridMenu.Opening += (s, e) => e.Cancel = grid.SelectedRows.Count == 0;
             grid.ContextMenuStrip = gridMenu;
 
@@ -356,6 +360,17 @@ namespace PingWIN
             cancellation = new CancellationTokenSource();
             SetScanning(true);
             refreshTimer.Start();
+
+            if (options.UseArp)
+            {
+                // Baza producentów kart sieciowych – wczytywana / pobierana w tle.
+                string folder = Path.GetDirectoryName(settings.FilePath);
+                _ = MacVendors.PrepareAsync(folder).ContinueWith(t =>
+                {
+                    if (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && t.Result && IsHandleCreated)
+                        BeginInvoke((Action)RefreshVendors);
+                }, System.Threading.Tasks.TaskScheduler.Default);
+            }
             RefreshView();
 
             try
@@ -508,6 +523,7 @@ namespace PingWIN
             else if (e.ColumnIndex == colRtt.Index) e.Value = r.Rtt.HasValue ? r.Rtt + " ms" : "—";
             else if (e.ColumnIndex == colName.Index) e.Value = r.HostName ?? "—";
             else if (e.ColumnIndex == colMac.Index) e.Value = r.Mac ?? "—";
+            else if (e.ColumnIndex == colVendor.Index) e.Value = MacVendors.Lookup(r.Mac) ?? (r.Mac != null ? "nieznany" : "—");
         }
 
         private void grid_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
@@ -519,6 +535,10 @@ namespace PingWIN
             Color color;
             if (e.ColumnIndex == colStatus.Index)
                 color = r.Status == ScanStatus.Occupied ? Theme.Online : Theme.MutedText;
+            else if (e.ColumnIndex == colMac.Index && MacVendors.IsRandom(r.Mac))
+                color = Theme.Slow; // adres losowy (prywatny) – telefony, laptopy
+            else if (e.ColumnIndex == colVendor.Index && r.Status == ScanStatus.Occupied)
+                color = Theme.MutedText;
             else if (r.Status == ScanStatus.Free)
                 color = Theme.MutedText;
             else
@@ -553,6 +573,22 @@ namespace PingWIN
             List<ScanResult> selected = SelectedResults();
             if (selected.Count > 0)
                 Clipboard.SetText(string.Join(Environment.NewLine, selected.Select(r => r.Address.ToString())));
+        }
+
+        /// <summary>Linie „adres&lt;TAB&gt;MAC&lt;TAB&gt;producent” dla zaznaczonych wierszy z adresem MAC.</summary>
+        private void CopySelectedMacs()
+        {
+            List<string> lines = SelectedResults().Where(r => r.Mac != null)
+                .Select(r => r.Address + "\t" + r.Mac + "\t" + (MacVendors.Lookup(r.Mac) ?? string.Empty))
+                .ToList();
+            if (lines.Count > 0)
+                Clipboard.SetText(string.Join(Environment.NewLine, lines));
+        }
+
+        /// <summary>Odświeża kolumnę producentów po wczytaniu lub pobraniu bazy.</summary>
+        public void RefreshVendors()
+        {
+            grid.Invalidate();
         }
 
         private void AddToMonitor()

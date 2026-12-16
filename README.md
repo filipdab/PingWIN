@@ -8,6 +8,7 @@ Monitor dostępności hostów w czasie rzeczywistym dla Windows – prosta aplik
 - Status hosta: **online**, **wolny** (czas odpowiedzi > 150 ms), **offline**
 - Statystyki: ostatni czas, średnia, min / max, procent utraty pakietów, wysłane / odebrane
 - Wykres historii ostatnich 40 prób dla każdego hosta
+- Adres MAC i producent karty sieciowej dla hostów z sieci lokalnej (kolumna **MAC**, producent w podpowiedzi)
 - Regulowany interwał pingowania i timeout
 - Ręczne pingowanie, reset statystyk i kopiowanie adresów zaznaczonych hostów (menu kontekstowe)
 - Automatyczny zapis listy hostów w pliku `PingWIN.hosts.txt` obok `PingWIN.exe` – lista przenosi się razem z programem
@@ -64,9 +65,14 @@ Obsługiwane zapisy zakresu (kilka zakresów można rozdzielić przecinkiem):
 
 - Adres jest **zajęty**, gdy odpowie na ping (ICMP) albo – w sieci lokalnej – na zapytanie **ARP**. Dzięki ARP wykrywane są też komputery z zaporą blokującą ping; przy okazji odczytywany jest adres MAC.
 - Opcjonalnie odczytywana jest nazwa hosta z DNS (reverse lookup).
+- Z adresu MAC rozpoznawany jest **producent** karty sieciowej (kolumna PRODUCENT, także w eksporcie CSV i HTML). Bazę producentów – plik `manuf` z projektu Wireshark – program pobiera przy pierwszym skanowaniu do `PingWIN.manuf.txt` obok ustawień i odświeża co 60 dni. Adresy losowe (prywatne), których używają telefony i laptopy, są oznaczone na pomarańczowo.
 - Liczba równoczesnych sprawdzeń, timeout i liczba powtórek są regulowane; skanowanie można anulować.
 - Eksport: **CSV** (średnik, UTF-8 z BOM – otwiera się od razu w polskim Excelu), **TXT** (dwa pliki: `…_zajete.txt` i `…_wolne.txt`, jeden adres w linii) oraz **raport HTML**.
 - Przycisk **Dodaj zajęte do monitora** (lub menu kontekstowe na zaznaczonych wierszach) przenosi znalezione hosty na główną listę.
+
+## Wersja na macOS
+
+[PingMAC](https://github.com/filipdab/PingMAC) – ten sam monitor i skaner sieci napisany w Swift / SwiftUI.
 
 ## Autor
 

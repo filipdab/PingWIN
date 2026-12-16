@@ -37,6 +37,10 @@ namespace PingWIN
         public IPAddress ResolvedAddress { get; set; }
         public DateTime ResolvedAtUtc { get; set; }
 
+        /// <summary>Adres MAC (tylko hosty IPv4 z sieci lokalnej) i czas jego ostatniego odczytu.</summary>
+        public string Mac { get; set; }
+        public DateTime MacCheckedUtc { get; set; }
+
         public int Sent { get; private set; }
         public int Received { get; private set; }
         public long? LastRtt { get; private set; }

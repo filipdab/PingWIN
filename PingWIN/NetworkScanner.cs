@@ -375,7 +375,7 @@ namespace PingWIN
                 result.HostName = await ResolveNameAsync(result.Address);
         }
 
-        private static Task<string> ResolveMacAsync(IPAddress address)
+        internal static Task<string> ResolveMacAsync(IPAddress address)
         {
             // SendARP blokuje wątek nawet na kilka sekund, dlatego dostaje własny wątek
             // zamiast zajmować pulę wątków.
