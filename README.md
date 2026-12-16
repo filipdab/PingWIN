@@ -11,6 +11,8 @@ Monitor dostępności hostów w czasie rzeczywistym dla Windows – prosta aplik
 - Regulowany interwał pingowania i timeout
 - Ręczne pingowanie, reset statystyk i kopiowanie adresów zaznaczonych hostów (menu kontekstowe)
 - Automatyczny zapis listy hostów w pliku `PingWIN.hosts.txt` obok `PingWIN.exe` – lista przenosi się razem z programem
+- **Skanowanie sieci** – sprawdzenie, które adresy w podsieci są zajęte, a które wolne, z eksportem do CSV, TXT i HTML
+- Zapamiętywanie ustawień (interwał, timeout, położenie okna) w pliku `PingWIN.settings.ini` obok programu
 - Ciemny pasek tytułu w Windows 10 (20H1+) i Windows 11
 
 ## Wymagania
@@ -46,6 +48,26 @@ Lista hostów zapisuje się w pliku `PingWIN.hosts.txt` w tym samym folderze co 
 | Usunięcie hosta | Zaznacz i naciśnij Delete lub kliknij **Usuń zaznaczone** |
 | Więcej opcji | Prawy przycisk myszy na liście hostów |
 
+## Skanowanie sieci
+
+Skaner jest na drugiej zakładce głównego okna – **Skanowanie sieci** (Ctrl+2; Ctrl+1 wraca do monitora). Monitorowanie hostów działa w tym czasie dalej, a postęp skanowania widać na nazwie zakładki.
+
+Obsługiwane zapisy zakresu (kilka zakresów można rozdzielić przecinkiem):
+
+| Zapis | Znaczenie |
+|---|---|
+| `192.168.1.0/24` | podsieć w notacji CIDR (bez adresu sieci i rozgłoszeniowego) |
+| `192.168.1.10-192.168.1.50` | zakres adresów |
+| `192.168.1.10-50` | skrócony zakres w obrębie ostatniego oktetu |
+| `192.168.1.*` | odpowiednik `192.168.1.0/24` |
+| `192.168.1.5` | pojedynczy adres |
+
+- Adres jest **zajęty**, gdy odpowie na ping (ICMP) albo – w sieci lokalnej – na zapytanie **ARP**. Dzięki ARP wykrywane są też komputery z zaporą blokującą ping; przy okazji odczytywany jest adres MAC.
+- Opcjonalnie odczytywana jest nazwa hosta z DNS (reverse lookup).
+- Liczba równoczesnych sprawdzeń, timeout i liczba powtórek są regulowane; skanowanie można anulować.
+- Eksport: **CSV** (średnik, UTF-8 z BOM – otwiera się od razu w polskim Excelu), **TXT** (dwa pliki: `…_zajete.txt` i `…_wolne.txt`, jeden adres w linii) oraz **raport HTML**.
+- Przycisk **Dodaj zajęte do monitora** (lub menu kontekstowe na zaznaczonych wierszach) przenosi znalezione hosty na główną listę.
+
 ## Autor
 
-**Filip Dąbrowski** ([filipdab](https://github.com/filipdab))
+**Filip Dąbrowski** ([filipdab](https://github.com/filipdab)) · [www.dabrowski.in](https://www.dabrowski.in) · [Instagram](https://www.instagram.com/filipdab/)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Net.NetworkInformation;
 
 namespace PingWIN
@@ -31,6 +32,10 @@ namespace PingWIN
         public string Name { get; set; }
         public string Address { get; }
         public bool Busy { get; set; }
+
+        /// <summary>Adres IP ustalony z nazwy hosta (pamięć podręczna DNS) i czas jego ustalenia.</summary>
+        public IPAddress ResolvedAddress { get; set; }
+        public DateTime ResolvedAtUtc { get; set; }
 
         public int Sent { get; private set; }
         public int Received { get; private set; }

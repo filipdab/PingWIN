@@ -1,5 +1,8 @@
 ﻿using System;
+using System.Diagnostics;
 using System.Drawing;
+using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -14,6 +17,8 @@ namespace PingWIN
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         private const string Author = "Filip Dąbrowski";
         private const string Nick = "filipdab";
+        private const string Website = "www.dabrowski.in";
+        private const string InstagramUrl = "https://www.instagram.com/filipdab/";
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -75,23 +80,86 @@ namespace PingWIN
             };
 
             var lblNick = MutedLabel(Nick);
+            lblNick.Anchor = AnchorStyles.Left;
+            lblNick.Margin = new Padding(0, 0, 10, 0);
 
-            // Dwie kolumny: "Autor:" | imię i nazwisko, pod spodem nick.
+            // Nick, a obok ikonka Instagrama i link do profilu.
+            var nickRow = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Margin = new Padding(0, 0, 0, 6),
+                WrapContents = false
+            };
+            nickRow.Controls.Add(lblNick);
+
+            Image instagramIcon = LoadEmbeddedImage("instagram.png");
+            if (instagramIcon != null)
+            {
+                var picInstagram = new PictureBox
+                {
+                    Anchor = AnchorStyles.Left,
+                    Cursor = Cursors.Hand,
+                    Image = instagramIcon,
+                    Margin = new Padding(0, 0, 4, 0),
+                    Size = new Size(16, 16),
+                    SizeMode = PictureBoxSizeMode.Zoom
+                };
+                picInstagram.Click += (s, e) => OpenUrl(InstagramUrl);
+                nickRow.Controls.Add(picInstagram);
+            }
+
+            var lnkInstagram = new LinkLabel
+            {
+                ActiveLinkColor = Theme.Text,
+                Anchor = AnchorStyles.Left,
+                AutoSize = true,
+                Cursor = Cursors.Hand,
+                LinkBehavior = LinkBehavior.HoverUnderline,
+                LinkColor = Theme.Accent,
+                Margin = Padding.Empty,
+                Text = instagramIcon != null ? "Instagram" : "Instagram: @" + Nick,
+                VisitedLinkColor = Theme.Accent
+            };
+            lnkInstagram.LinkClicked += (s, e) => OpenUrl(InstagramUrl);
+            nickRow.Controls.Add(lnkInstagram);
+
+            var lblWebsiteCaption = MutedLabel("Strona:");
+            lblWebsiteCaption.Anchor = AnchorStyles.Left;
+            lblWebsiteCaption.Margin = new Padding(0, 0, 8, 0);
+
+            var lnkWebsite = new LinkLabel
+            {
+                ActiveLinkColor = Theme.Text,
+                AutoSize = true,
+                Cursor = Cursors.Hand,
+                LinkBehavior = LinkBehavior.HoverUnderline,
+                LinkColor = Theme.Accent,
+                Margin = Padding.Empty,
+                Text = Website,
+                VisitedLinkColor = Theme.Accent
+            };
+            lnkWebsite.LinkClicked += (s, e) => OpenUrl("https://" + Website);
+
+            // Dwie kolumny: "Autor:" | imię i nazwisko, pod spodem nick, niżej "Strona:" | adres www.
             var authorTable = new TableLayoutPanel
             {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 2,
-                RowCount = 2,
+                RowCount = 3,
                 Margin = new Padding(0, 0, 0, 12)
             };
             authorTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             authorTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             authorTable.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             authorTable.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            authorTable.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             authorTable.Controls.Add(lblAuthorCaption, 0, 0);
             authorTable.Controls.Add(lblAuthor, 1, 0);
-            authorTable.Controls.Add(lblNick, 1, 1);
+            authorTable.Controls.Add(nickRow, 1, 1);
+            authorTable.Controls.Add(lblWebsiteCaption, 0, 2);
+            authorTable.Controls.Add(lnkWebsite, 1, 2);
 
             var lblCopyright = MutedLabel("© " + DateTime.Now.Year + " " + Author + ". Wszelkie prawa zastrzeżone.");
             lblCopyright.Margin = new Padding(0, 0, 0, 16);
@@ -138,6 +206,43 @@ namespace PingWIN
 
             AcceptButton = btnOk;
             CancelButton = btnOk;
+        }
+
+        /// <summary>
+        /// Obrazek wbudowany w exe (plik z akcją kompilacji „Embedded Resource”).
+        /// Gdy pliku nie ma w projekcie, zwraca null i okno pokazuje sam link.
+        /// </summary>
+        private static Image LoadEmbeddedImage(string fileName)
+        {
+            Assembly assembly = Assembly.GetExecutingAssembly();
+            string resource = assembly.GetManifestResourceNames()
+                .FirstOrDefault(n => n.EndsWith("." + fileName, StringComparison.OrdinalIgnoreCase));
+            if (resource == null)
+                return null;
+
+            using (Stream stream = assembly.GetManifestResourceStream(resource))
+            {
+                if (stream == null)
+                    return null;
+                // Kopia w pamięci – Image.FromStream wymaga otwartego strumienia przez cały czas życia obrazka.
+                var memory = new MemoryStream();
+                stream.CopyTo(memory);
+                memory.Position = 0;
+                return Image.FromStream(memory);
+            }
+        }
+
+        private void OpenUrl(string url)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException)
+            {
+                MessageBox.Show(this, "Nie udało się otworzyć przeglądarki:\n" + ex.Message, "PingWIN",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         private static Label MutedLabel(string text)

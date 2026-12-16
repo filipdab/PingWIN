@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
@@ -17,6 +18,8 @@ namespace PingWIN
     public partial class Form1 : Form
     {
         private const int SlowThresholdMs = 150;
+        private const int DnsTimeoutMs = 3000;
+        private static readonly TimeSpan DnsCacheTime = TimeSpan.FromMinutes(5);
         private const int EM_SETCUEBANNER = 0x1501;
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
 
@@ -24,15 +27,24 @@ namespace PingWIN
         private static readonly Color StopColor = Color.FromArgb(214, 69, 85);
 
         private readonly List<HostEntry> hosts = new List<HostEntry>();
+        private readonly Dictionary<HostEntry, DataGridViewRow> rowsByHost = new Dictionary<HostEntry, DataGridViewRow>();
         private const string PortableHostsFileName = "PingWIN.hosts.txt";
+        private const string SettingsFileName = "PingWIN.settings.ini";
 
         // Dawna lokalizacja listy – używana, gdy folderu programu nie da się zapisać.
         private static readonly string LegacyHostsFile = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PingWIN", "hosts.txt");
 
         private readonly string hostsFile = ResolveHostsFile();
+        private readonly AppSettings settings;
 
         private bool running;
+
+        private ScanView scanView;
+        private FlowLayoutPanel tabBar;
+        private Button tabMonitor;
+        private Button tabScan;
+        private bool scanTabActive;
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
@@ -47,6 +59,11 @@ namespace PingWIN
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             gridMenu.Renderer = new ToolStripProfessionalRenderer(new DarkColorTable());
             EnableDoubleBuffering(grid);
+
+            settings = AppSettings.Load(Path.Combine(Path.GetDirectoryName(hostsFile), SettingsFileName));
+            ApplySettings();
+            CreateTabs();
+
             LoadHosts();
             UpdateButtons();
         }
@@ -92,8 +109,218 @@ namespace PingWIN
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             pingTimer.Stop();
+            scanView.Shutdown();
             SaveHosts();
+            StoreSettings();
+            settings.Save();
             base.OnFormClosing(e);
+        }
+
+        #endregion
+
+        #region Ustawienia
+
+        /// <summary>Przywraca interwał, timeout oraz położenie i rozmiar okna z poprzedniego uruchomienia.</summary>
+        private void ApplySettings()
+        {
+            numInterval.Value = Clamp(numInterval, settings.GetInt("Interval", (int)numInterval.Value));
+            numTimeout.Value = Clamp(numTimeout, settings.GetInt("Timeout", (int)numTimeout.Value));
+
+            Rectangle? bounds = settings.GetRectangle("Window");
+            if (bounds.HasValue && bounds.Value.Width >= MinimumSize.Width && bounds.Value.Height >= MinimumSize.Height
+                && Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(bounds.Value)))
+            {
+                StartPosition = FormStartPosition.Manual;
+                Bounds = bounds.Value;
+            }
+
+            if (settings.GetBool("WindowMaximized", false))
+                WindowState = FormWindowState.Maximized;
+        }
+
+        private void StoreSettings()
+        {
+            settings.Set("Interval", (int)numInterval.Value);
+            settings.Set("Timeout", (int)numTimeout.Value);
+            settings.Set("Window", WindowState == FormWindowState.Normal ? Bounds : RestoreBounds);
+            settings.Set("WindowMaximized", WindowState == FormWindowState.Maximized);
+        }
+
+        private static decimal Clamp(NumericUpDown control, int value)
+        {
+            return Math.Max(control.Minimum, Math.Min(control.Maximum, value));
+        }
+
+        #endregion
+
+        #region Zakładki
+
+        /// <summary>
+        /// Pasek zakładek pod nagłówkiem: „Monitor hostów” i „Skanowanie sieci”.
+        /// Monitorowanie działa dalej w tle, gdy otwarta jest zakładka skanera.
+        /// </summary>
+        private void CreateTabs()
+        {
+            SuspendLayout();
+
+            scanView = new ScanView(settings, AddHostFromScan)
+            {
+                Dock = DockStyle.Fill,
+                Visible = false
+            };
+            scanView.StatusChanged += (s, e) => UpdateTabCaptions();
+            Controls.Add(scanView);
+            scanView.BringToFront(); // Wypełnia miejsce pozostałe po panelach zadokowanych u góry i u dołu.
+
+            tabMonitor = CreateTabButton("Monitor hostów");
+            tabMonitor.Click += (s, e) => SelectTab(scan: false);
+            tabScan = CreateTabButton("Skanowanie sieci");
+            tabScan.Click += (s, e) => SelectTab(scan: true);
+
+            tabBar = new FlowLayoutPanel
+            {
+                BackColor = panelHeader.BackColor,
+                Dock = DockStyle.Top,
+                Height = Scale(42),
+                Margin = Padding.Empty,
+                Padding = new Padding(Scale(16), 0, Scale(16), 0),
+                WrapContents = false
+            };
+            tabBar.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Theme.Border))
+                    e.Graphics.DrawLine(pen, 0, tabBar.Height - 1, tabBar.Width, tabBar.Height - 1);
+            };
+            tabBar.Controls.Add(tabMonitor);
+            tabBar.Controls.Add(tabScan);
+
+            // Kolejność dokowania: nagłówek, pod nim zakładki, dalej reszta.
+            Controls.Add(tabBar);
+            Controls.SetChildIndex(tabBar, Controls.GetChildIndex(panelHeader));
+
+            ResumeLayout(true);
+            SelectTab(scan: false);
+        }
+
+        private Button CreateTabButton(string text)
+        {
+            var button = new Button
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = panelHeader.BackColor,
+                Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold),
+                Margin = new Padding(0, 0, Scale(4), 0),
+                MinimumSize = new Size(0, Scale(42)),
+                Padding = new Padding(Scale(12), 0, Scale(12), 0),
+                TabStop = false,
+                Text = text,
+                UseVisualStyleBackColor = false
+            };
+            button.FlatAppearance.BorderSize = 0;
+            button.FlatAppearance.MouseOverBackColor = Theme.Surface;
+            button.FlatAppearance.MouseDownBackColor = Theme.Surface;
+            button.Paint += (s, e) =>
+            {
+                // Aktywna zakładka ma pasek w kolorze akcentu przy dolnej krawędzi.
+                if (button == (scanTabActive ? tabScan : tabMonitor))
+                {
+                    int h = Scale(3);
+                    using (var brush = new SolidBrush(Theme.Accent))
+                        e.Graphics.FillRectangle(brush, 0, button.Height - h, button.Width, h);
+                }
+            };
+            return button;
+        }
+
+        private void SelectTab(bool scan)
+        {
+            scanTabActive = scan;
+
+            SuspendLayout();
+            panelInput.Visible = !scan;
+            panelGrid.Visible = !scan;
+            panelBottom.Visible = !scan;
+            scanView.Visible = scan;
+            ResumeLayout(true);
+
+            UpdateTabCaptions();
+
+            if (scan)
+                scanView.FocusRange();
+            else
+                txtAddress.Focus();
+        }
+
+        private void UpdateTabCaptions()
+        {
+            tabMonitor.ForeColor = scanTabActive ? Theme.MutedText : Theme.Text;
+            tabScan.ForeColor = scanTabActive ? Theme.Text : Theme.MutedText;
+
+            // Postęp skanowania widoczny także z zakładki monitora.
+            string scanText = "Skanowanie sieci";
+            if (scanView.IsScanning)
+            {
+                scanText += $"  ·  {scanView.Progress:0%}";
+                if (scanView.Remaining.HasValue)
+                    scanText += "  ·  jeszcze " + FormatShort(scanView.Remaining.Value);
+            }
+            if (tabScan.Text != scanText)
+                tabScan.Text = scanText;
+
+            tabMonitor.Invalidate();
+            tabScan.Invalidate();
+        }
+
+        /// <summary>Krótki zapis czasu na zakładkę: „45 s”, „12 min”, „1 h 05 min”.</summary>
+        private static string FormatShort(TimeSpan time)
+        {
+            if (time.TotalSeconds < 60)
+                return Math.Max(1, (int)Math.Ceiling(time.TotalSeconds)) + " s";
+            if (time.TotalHours < 1)
+                return (int)Math.Ceiling(time.TotalMinutes) + " min";
+            return (int)time.TotalHours + " h " + time.Minutes.ToString("00") + " min";
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            // Ctrl+1 / Ctrl+2 / Ctrl+Tab – przełączanie zakładek.
+            switch (keyData)
+            {
+                case Keys.Control | Keys.D1:
+                    SelectTab(scan: false);
+                    return true;
+                case Keys.Control | Keys.D2:
+                    SelectTab(scan: true);
+                    return true;
+                case Keys.Control | Keys.Tab:
+                case Keys.Control | Keys.Shift | Keys.Tab:
+                    SelectTab(!scanTabActive);
+                    return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        /// <summary>Przelicza wymiar podany dla 100% skalowania ekranu na bieżące DPI.</summary>
+        private int Scale(int value)
+        {
+            // Formularz skaluje się w trybie DPI, więc bieżące wymiary skalowania to DPI ekranu.
+            return (int)Math.Round(value * CurrentAutoScaleDimensions.Width / 96.0);
+        }
+
+        /// <summary>Dodaje host znaleziony przez skaner. Zwraca false, gdy adres już jest na liście.</summary>
+        private bool AddHostFromScan(string address, string name)
+        {
+            HostEntry entry = AddHost(address, name, showErrors: false);
+            if (entry == null)
+                return false;
+
+            SaveHosts();
+            if (running)
+                _ = PingHostAsync(entry);
+            return true;
         }
 
         #endregion
@@ -154,6 +381,7 @@ namespace PingWIN
             int index = grid.Rows.Add();
             DataGridViewRow row = grid.Rows[index];
             row.Tag = entry;
+            rowsByHost[entry] = row;
             UpdateRow(row);
             UpdateButtons();
             lblSummary.Invalidate();
@@ -187,7 +415,9 @@ namespace PingWIN
 
             foreach (DataGridViewRow row in rows)
             {
-                hosts.Remove((HostEntry)row.Tag);
+                var entry = (HostEntry)row.Tag;
+                hosts.Remove(entry);
+                rowsByHost.Remove(entry);
                 grid.Rows.Remove(row);
             }
 
@@ -260,11 +490,22 @@ namespace PingWIN
             entry.Busy = true;
             try
             {
-                using (var ping = new Ping())
-                {
-                    PingReply reply = await ping.SendPingAsync(entry.Address, (int)numTimeout.Value);
+                IPAddress target = await ResolveTargetAsync(entry);
+                PingReply reply = await NetworkScanner.PingAsync(target, (int)numTimeout.Value);
+
+                // null – ping „zawisł” mimo upływu timeoutu; liczymy go jako brak odpowiedzi.
+                if (reply == null)
+                    entry.RecordReply(IPStatus.TimedOut, 0, SlowThresholdMs);
+                else
                     entry.RecordReply(reply.Status, reply.RoundtripTime, SlowThresholdMs);
-                }
+            }
+            catch (SocketException ex)
+            {
+                entry.RecordError("Nie znaleziono hosta", ex.Message);
+            }
+            catch (TimeoutException ex)
+            {
+                entry.RecordError("Brak odpowiedzi DNS", ex.Message);
             }
             catch (PingException ex) when (ex.InnerException is SocketException)
             {
@@ -286,6 +527,38 @@ namespace PingWIN
                 UpdateRow(row);
                 lblSummary.Invalidate();
             }
+        }
+
+        /// <summary>
+        /// Adres do pingowania. Nazwy hostów rozwiązujemy sami, asynchronicznie i z limitem czasu –
+        /// Ping w .NET Framework robi to synchronicznie, co przy wolnym DNS potrafiło
+        /// zamrozić okno na kilka sekund przy każdym cyklu.
+        /// </summary>
+        private static async Task<IPAddress> ResolveTargetAsync(HostEntry entry)
+        {
+            IPAddress address;
+            if (IPAddress.TryParse(entry.Address, out address))
+                return address;
+
+            bool cacheValid = entry.ResolvedAddress != null && DateTime.UtcNow - entry.ResolvedAtUtc < DnsCacheTime;
+            if (cacheValid)
+                return entry.ResolvedAddress;
+
+            try
+            {
+                entry.ResolvedAddress = await NetworkScanner.ResolveHostAsync(entry.Address, DnsTimeoutMs);
+                entry.ResolvedAtUtc = DateTime.UtcNow;
+            }
+            catch (Exception ex) when (ex is TimeoutException && entry.ResolvedAddress != null)
+            {
+                // DNS chwilowo nie odpowiada – używamy ostatnio znanego adresu.
+            }
+            catch (SocketException)
+            {
+                entry.ResolvedAddress = null;
+                throw;
+            }
+            return entry.ResolvedAddress;
         }
 
         #endregion
@@ -371,7 +644,8 @@ namespace PingWIN
 
         private DataGridViewRow FindRow(HostEntry entry)
         {
-            return grid.Rows.Cast<DataGridViewRow>().FirstOrDefault(r => r.Tag == entry);
+            DataGridViewRow row;
+            return rowsByHost.TryGetValue(entry, out row) ? row : null;
         }
 
         #endregion
@@ -388,6 +662,7 @@ namespace PingWIN
             if (!row.Cells[colName.Index].IsInEditMode)
                 row.Cells[colName.Index].Value = h.Name;
             row.Cells[colAddress.Index].Value = h.Address;
+            row.Cells[colAddress.Index].ToolTipText = h.ResolvedAddress != null ? h.ResolvedAddress.ToString() : string.Empty;
             row.Cells[colRtt.Index].Value = h.LastRtt.HasValue ? h.LastRtt + " ms" : "—";
             row.Cells[colAvg.Index].Value = hasData ? $"{h.AverageRtt:0} ms" : "—";
             row.Cells[colMinMax.Index].Value = hasData ? $"{h.MinRtt} / {h.MaxRtt} ms" : "—";
