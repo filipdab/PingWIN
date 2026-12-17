@@ -13,6 +13,7 @@ Monitor dostępności hostów w czasie rzeczywistym dla Windows – prosta aplik
 - Ręczne pingowanie, reset statystyk i kopiowanie adresów zaznaczonych hostów (menu kontekstowe)
 - Automatyczny zapis listy hostów w pliku `PingWIN.hosts.txt` obok `PingWIN.exe` – lista przenosi się razem z programem
 - **Skanowanie sieci** – sprawdzenie, które adresy w podsieci są zajęte, a które wolne, z eksportem do CSV, TXT i HTML
+- Skanowanie **portów TCP** z gotowymi zestawami (WWW, zdalny dostęp, routery MikroTik, IoT, drukarki, bazy danych…)
 - Zapamiętywanie ustawień (interwał, timeout, położenie okna) w pliku `PingWIN.settings.ini` obok programu
 - Ciemny pasek tytułu w Windows 10 (20H1+) i Windows 11
 
@@ -66,6 +67,8 @@ Obsługiwane zapisy zakresu (kilka zakresów można rozdzielić przecinkiem):
 - Adres jest **zajęty**, gdy odpowie na ping (ICMP) albo – w sieci lokalnej – na zapytanie **ARP**. Dzięki ARP wykrywane są też komputery z zaporą blokującą ping; przy okazji odczytywany jest adres MAC.
 - Opcjonalnie odczytywana jest nazwa hosta z DNS (reverse lookup).
 - Z adresu MAC rozpoznawany jest **producent** karty sieciowej (kolumna PRODUCENT, także w eksporcie CSV i HTML). Bazę producentów – plik `manuf` z projektu Wireshark – program pobiera przy pierwszym skanowaniu do `PingWIN.manuf.txt` obok ustawień i odświeża co 60 dni. Adresy losowe (prywatne), których używają telefony i laptopy, są oznaczone na pomarańczowo.
+- **Porty TCP** (opcja): dla każdego zajętego adresu sprawdzane są podane porty, np. `22, 80, 443, 8000-8100` (najwyżej 4096). Przycisk **Gotowe zestawy** wstawia typowe listy: podstawowe, WWW, zdalny dostęp, udostępnianie plików, routery (m.in. Winbox i API MikroTika), IoT / przemysł (Modbus, MQTT, RTSP…), drukarki, bazy danych, pierwsze 1024. Wynik trafia do kolumny **OTWARTE PORTY** z nazwą usługi i do eksportów CSV / HTML; filtr **Tylko z otwartymi portami** pokazuje same takie hosty.
+- Z opcją „także adresy bez odpowiedzi na ping” porty są sprawdzane na wszystkich adresach – otwarty port albo odrzucone połączenie (RST) też oznacza, że adres jest zajęty (metoda „TCP”). Tak znajdziesz hosty blokujące ping w innych podsieciach, gdzie ARP nie działa.
 - Liczba równoczesnych sprawdzeń, timeout i liczba powtórek są regulowane; skanowanie można anulować.
 - Eksport: **CSV** (średnik, UTF-8 z BOM – otwiera się od razu w polskim Excelu), **TXT** (dwa pliki: `…_zajete.txt` i `…_wolne.txt`, jeden adres w linii) oraz **raport HTML**.
 - Przycisk **Dodaj zajęte do monitora** (lub menu kontekstowe na zaznaczonych wierszach) przenosi znalezione hosty na główną listę.

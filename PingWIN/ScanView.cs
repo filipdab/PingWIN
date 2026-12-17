@@ -29,6 +29,11 @@ namespace PingWIN
         private readonly CheckBox chkArp;
         private readonly CheckBox chkDns;
         private readonly CheckBox chkShowFree;
+        private readonly CheckBox chkPorts;
+        private readonly TextBox txtPorts;
+        private readonly Button btnPresets;
+        private readonly CheckBox chkPortsForAll;
+        private readonly CheckBox chkOnlyOpen;
         private readonly Button btnScan;
         private readonly Button btnCsv;
         private readonly Button btnTxt;
@@ -46,6 +51,7 @@ namespace PingWIN
         private readonly DataGridViewTextBoxColumn colName;
         private readonly DataGridViewTextBoxColumn colMac;
         private readonly DataGridViewTextBoxColumn colVendor;
+        private readonly DataGridViewTextBoxColumn colPorts;
 
         private List<ScanResult> results = new List<ScanResult>();
         private List<ScanResult> visible = new List<ScanResult>();
@@ -56,7 +62,7 @@ namespace PingWIN
         private ScanOptions scanOptions;
         private double? smoothedRemainingSec;
         private bool scanCancelled;
-        private int doneCount, occupiedCount, freeCount;
+        private int doneCount, occupiedCount, freeCount, withPortsCount;
 
         /// <summary>Zmiana stanu skanowania – np. by pokazać postęp na zakładce.</summary>
         public event EventHandler StatusChanged;
@@ -132,6 +138,56 @@ namespace PingWIN
                 chkArp, chkDns
             });
 
+            // --- Porty TCP ---
+            chkPorts = MakeCheckBox("Porty TCP:", settings.GetBool("Scan.Ports", false));
+            chkPorts.Margin = new Padding(0, 7, 8, 0);
+            toolTip.SetToolTip(chkPorts, "Sprawdza, które porty TCP są otwarte na znalezionych hostach");
+            txtPorts = new TextBox
+            {
+                BackColor = Theme.Surface,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Consolas", 10F),
+                ForeColor = Theme.Text,
+                Margin = new Padding(0, 4, 8, 0),
+                Width = 420,
+                Text = settings.GetString("Scan.PortList", PortScanner.Presets[0].Ports)
+            };
+            toolTip.SetToolTip(txtPorts,
+                $"Porty i zakresy rozdzielone przecinkami, np. 22, 80, 443, 8000-8100 (najwyżej {PortScanner.MaxPorts})");
+
+            var presetMenu = new ContextMenuStrip
+            {
+                BackColor = Theme.Panel,
+                ForeColor = Theme.Text,
+                Font = new Font("Segoe UI", 9.75F),
+                Renderer = new ToolStripProfessionalRenderer(new DarkColorTable())
+            };
+            foreach (PortPreset preset in PortScanner.Presets)
+            {
+                PortPreset chosen = preset;
+                var item = new ToolStripMenuItem(chosen.Name + ":  " + chosen.Ports) { ForeColor = Theme.Text };
+                item.Click += (s, e) =>
+                {
+                    txtPorts.Text = chosen.Ports;
+                    chkPorts.Checked = true;
+                };
+                presetMenu.Items.Add(item);
+            }
+            btnPresets = MakeButton("Gotowe zestawy ▾", Theme.Surface, Theme.Text, bold: false);
+            btnPresets.Margin = new Padding(0, 0, 16, 0);
+            btnPresets.Click += (s, e) => presetMenu.Show(btnPresets, new Point(0, btnPresets.Height));
+
+            chkPortsForAll = MakeCheckBox("także adresy bez odpowiedzi na ping", settings.GetBool("Scan.PortsForAll", false));
+            toolTip.SetToolTip(chkPortsForAll,
+                "Wolniej, ale znajduje hosty, które blokują ping, a mają otwarty port (lub odrzucają połączenie)\n" +
+                "– np. w innych podsieciach, gdzie nie działa ARP.");
+
+            chkPorts.CheckedChanged += (s, e) => UpdatePortControls();
+
+            var flowPorts = MakeFlow(DockStyle.Top);
+            flowPorts.Padding = new Padding(0, 4, 0, 0);
+            flowPorts.Controls.AddRange(new Control[] { chkPorts, txtPorts, btnPresets, chkPortsForAll });
+
             List<LocalSubnet> subnets = NetworkScanner.GetLocalSubnets();
             var lblHint = new Label
             {
@@ -167,7 +223,8 @@ namespace PingWIN
             colRtt = MakeColumn("CZAS", 9);
             colName = MakeColumn("NAZWA DNS", 30);
             colMac = MakeColumn("MAC", 16);
-            colVendor = MakeColumn("PRODUCENT", 20);
+            colVendor = MakeColumn("PRODUCENT", 18);
+            colPorts = MakeColumn("OTWARTE PORTY", 24);
 
             grid = new DataGridView
             {
@@ -201,7 +258,7 @@ namespace PingWIN
             grid.DefaultCellStyle.SelectionBackColor = Theme.Surface;
             grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
             grid.DefaultCellStyle.Padding = new Padding(8, 0, 0, 0);
-            grid.Columns.AddRange(colIp, colStatus, colMethod, colRtt, colName, colMac, colVendor);
+            grid.Columns.AddRange(colIp, colStatus, colMethod, colRtt, colName, colMac, colVendor, colPorts);
             grid.CellValueNeeded += grid_CellValueNeeded;
             grid.CellFormatting += grid_CellFormatting;
             grid.CellMouseDown += grid_CellMouseDown;
@@ -212,6 +269,8 @@ namespace PingWIN
             menuCopy.Click += (s, e) => CopySelectedAddresses();
             var menuCopyMac = new ToolStripMenuItem("Kopiuj adresy MAC");
             menuCopyMac.Click += (s, e) => CopySelectedMacs();
+            var menuCopyPorts = new ToolStripMenuItem("Kopiuj adresy z portami");
+            menuCopyPorts.Click += (s, e) => CopySelectedPorts();
             var menuAdd = new ToolStripMenuItem("Dodaj do monitora");
             menuAdd.Click += (s, e) => AddToMonitor();
             var gridMenu = new ContextMenuStrip
@@ -221,7 +280,7 @@ namespace PingWIN
                 Font = new Font("Segoe UI", 9.75F),
                 Renderer = new ToolStripProfessionalRenderer(new DarkColorTable())
             };
-            gridMenu.Items.AddRange(new ToolStripItem[] { menuCopy, menuCopyMac, menuAdd });
+            gridMenu.Items.AddRange(new ToolStripItem[] { menuCopy, menuCopyMac, menuCopyPorts, menuAdd });
             gridMenu.Opening += (s, e) => e.Cancel = grid.SelectedRows.Count == 0;
             grid.ContextMenuStrip = gridMenu;
 
@@ -241,16 +300,24 @@ namespace PingWIN
             chkShowFree = MakeCheckBox("Pokaż wolne adresy", settings.GetBool("Scan.ShowFree", true));
             chkShowFree.Margin = new Padding(16, 8, 0, 0);
             chkShowFree.CheckedChanged += (s, e) => RefreshView();
+            chkOnlyOpen = MakeCheckBox("Tylko z otwartymi portami", false);
+            chkOnlyOpen.Margin = new Padding(16, 8, 0, 0);
+            chkOnlyOpen.CheckedChanged += (s, e) =>
+            {
+                chkShowFree.Enabled = !chkOnlyOpen.Checked;
+                RefreshView();
+            };
 
             var flowBottom = MakeFlow(DockStyle.Bottom);
             flowBottom.Padding = new Padding(0, 12, 0, 0);
-            flowBottom.Controls.AddRange(new Control[] { btnCsv, btnTxt, btnHtml, btnAddToMonitor, chkShowFree });
+            flowBottom.Controls.AddRange(new Control[] { btnCsv, btnTxt, btnHtml, btnAddToMonitor, chkShowFree, chkOnlyOpen });
 
             // Kolejność dodawania ustala dokowanie: ostatnio dodany kontrolek „Top” trafia najwyżej.
             Controls.Add(panelGrid);
             Controls.Add(flowBottom);
             Controls.Add(panelProgress);
             Controls.Add(lblHint);
+            Controls.Add(flowPorts);
             Controls.Add(flowOptions);
 
             refreshTimer = new System.Windows.Forms.Timer { Interval = 250 };
@@ -261,6 +328,7 @@ namespace PingWIN
             ResumeLayout(false);
             PerformLayout();
 
+            UpdatePortControls();
             UpdateButtons();
         }
 
@@ -296,6 +364,16 @@ namespace PingWIN
             settings.Set("Scan.Arp", chkArp.Checked);
             settings.Set("Scan.Dns", chkDns.Checked);
             settings.Set("Scan.ShowFree", chkShowFree.Checked);
+            settings.Set("Scan.Ports", chkPorts.Checked);
+            settings.Set("Scan.PortList", txtPorts.Text.Trim());
+            settings.Set("Scan.PortsForAll", chkPortsForAll.Checked);
+        }
+
+        private void UpdatePortControls()
+        {
+            bool idle = cancellation == null;
+            chkPorts.Enabled = idle;
+            txtPorts.Enabled = btnPresets.Enabled = chkPortsForAll.Enabled = idle && chkPorts.Checked;
         }
 
         #endregion
@@ -326,6 +404,21 @@ namespace PingWIN
                 return;
             }
 
+            List<int> ports = new List<int>();
+            if (chkPorts.Checked)
+            {
+                try
+                {
+                    ports = PortScanner.Parse(txtPorts.Text);
+                }
+                catch (FormatException ex)
+                {
+                    MessageBox.Show(this, ex.Message, "PingWIN", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    txtPorts.Focus();
+                    return;
+                }
+            }
+
             if (addresses.Count == 0)
                 return;
 
@@ -335,7 +428,9 @@ namespace PingWIN
                 Parallelism = (int)numParallel.Value,
                 Retries = (int)numRetries.Value,
                 UseArp = chkArp.Checked,
-                ResolveNames = chkDns.Checked
+                ResolveNames = chkDns.Checked,
+                Ports = ports,
+                PortsForAll = chkPortsForAll.Checked
             };
 
             if (addresses.Count > IpRange.ConfirmThreshold &&
@@ -354,7 +449,7 @@ namespace PingWIN
             scanOptions = options;
             smoothedRemainingSec = null;
             Remaining = null;
-            doneCount = occupiedCount = freeCount = 0;
+            doneCount = occupiedCount = freeCount = withPortsCount = 0;
             StoreSettings();
 
             cancellation = new CancellationTokenSource();
@@ -405,6 +500,8 @@ namespace PingWIN
                 return;
 
             doneCount++;
+            if (result.OpenPorts.Count > 0)
+                withPortsCount++;
             if (result.Status == ScanStatus.Occupied)
                 occupiedCount++;
             else
@@ -419,6 +516,7 @@ namespace PingWIN
 
             foreach (Control c in new Control[] { txtRange, numTimeout, numParallel, numRetries, chkArp, chkDns })
                 c.Enabled = !scanning;
+            UpdatePortControls();
 
             UpdateButtons();
         }
@@ -437,8 +535,9 @@ namespace PingWIN
                 return;
 
             bool showFree = chkShowFree.Checked;
-            visible = results.Where(r => r.Status == ScanStatus.Occupied || (showFree && r.Status == ScanStatus.Free))
-                .ToList();
+            visible = chkOnlyOpen.Checked
+                ? results.Where(r => r.OpenPorts.Count > 0).ToList()
+                : results.Where(r => r.Status == ScanStatus.Occupied || (showFree && r.Status == ScanStatus.Free)).ToList();
 
             if (grid.RowCount != visible.Count)
                 grid.RowCount = visible.Count;
@@ -448,6 +547,8 @@ namespace PingWIN
             progress.Value = total == 0 ? 0 : (double)doneCount / total;
 
             string counts = $"Zajęte: {occupiedCount}   ·   Wolne: {freeCount}";
+            if (scanOptions != null && scanOptions.Ports.Count > 0)
+                counts += $"   ·   Z otwartymi portami: {withPortsCount}";
             if (cancellation != null)
             {
                 TimeSpan elapsed = DateTime.Now - scanStarted;
@@ -524,6 +625,7 @@ namespace PingWIN
             else if (e.ColumnIndex == colName.Index) e.Value = r.HostName ?? "—";
             else if (e.ColumnIndex == colMac.Index) e.Value = r.Mac ?? "—";
             else if (e.ColumnIndex == colVendor.Index) e.Value = MacVendors.Lookup(r.Mac) ?? (r.Mac != null ? "nieznany" : "—");
+            else if (e.ColumnIndex == colPorts.Index) e.Value = r.OpenPorts.Count > 0 ? r.PortsText : string.Empty;
         }
 
         private void grid_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
@@ -539,6 +641,8 @@ namespace PingWIN
                 color = Theme.Slow; // adres losowy (prywatny) – telefony, laptopy
             else if (e.ColumnIndex == colVendor.Index && r.Status == ScanStatus.Occupied)
                 color = Theme.MutedText;
+            else if (e.ColumnIndex == colPorts.Index)
+                color = Theme.Accent;
             else if (r.Status == ScanStatus.Free)
                 color = Theme.MutedText;
             else
@@ -580,6 +684,16 @@ namespace PingWIN
         {
             List<string> lines = SelectedResults().Where(r => r.Mac != null)
                 .Select(r => r.Address + "\t" + r.Mac + "\t" + (MacVendors.Lookup(r.Mac) ?? string.Empty))
+                .ToList();
+            if (lines.Count > 0)
+                Clipboard.SetText(string.Join(Environment.NewLine, lines));
+        }
+
+        /// <summary>Linie „adres: 22 SSH, 80 HTTP” dla zaznaczonych wierszy z otwartymi portami.</summary>
+        private void CopySelectedPorts()
+        {
+            List<string> lines = SelectedResults().Where(r => r.OpenPorts.Count > 0)
+                .Select(r => r.Address + ": " + r.PortsText)
                 .ToList();
             if (lines.Count > 0)
                 Clipboard.SetText(string.Join(Environment.NewLine, lines));

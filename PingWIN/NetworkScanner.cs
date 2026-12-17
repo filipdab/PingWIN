@@ -32,11 +32,15 @@ namespace PingWIN
         public uint Key { get; }
         public IPAddress Address { get; }
         public ScanStatus Status { get; set; }
-        /// <summary>Sposób wykrycia: „ICMP” albo „ARP”.</summary>
+        /// <summary>Sposób wykrycia: „ICMP”, „ARP” albo „TCP”.</summary>
         public string Method { get; set; }
         public long? Rtt { get; set; }
         public string HostName { get; set; }
         public string Mac { get; set; }
+        /// <summary>Otwarte porty TCP (pusta lista, gdy porty nie były sprawdzane albo żaden nie jest otwarty).</summary>
+        public List<int> OpenPorts { get; set; } = new List<int>();
+
+        public string PortsText => PortScanner.Describe(OpenPorts);
 
         public string StatusText
         {
@@ -59,6 +63,10 @@ namespace PingWIN
         public int Retries { get; set; } = 1;
         public bool UseArp { get; set; } = true;
         public bool ResolveNames { get; set; } = true;
+        /// <summary>Porty TCP do sprawdzenia (pusta lista = bez skanowania portów).</summary>
+        public List<int> Ports { get; set; } = new List<int>();
+        /// <summary>Sprawdzać porty także na adresach, które nie odpowiedziały na ping ani ARP.</summary>
+        public bool PortsForAll { get; set; }
     }
 
     /// <summary>
@@ -365,6 +373,20 @@ namespace PingWIN
                 }
             }
 
+            // Porty TCP: otwarty port albo odmowa połączenia (RST) też dowodzi, że host istnieje.
+            if (options.Ports.Count > 0 && !cancellation.IsCancellationRequested
+                && (result.Status == ScanStatus.Occupied || options.PortsForAll))
+            {
+                PortScanResult ports = await PortScanner.ScanAsync(result.Address, options.Ports,
+                    options.TimeoutMs, cancellation);
+                result.OpenPorts = ports.Open;
+                if (ports.Alive && result.Status != ScanStatus.Occupied)
+                {
+                    result.Status = ScanStatus.Occupied;
+                    result.Method = "TCP";
+                }
+            }
+
             if (result.Status != ScanStatus.Occupied)
             {
                 result.Status = ScanStatus.Free;
@@ -451,7 +473,8 @@ namespace PingWIN
         /// <summary>Orientacyjny, pesymistyczny czas skanowania podanej liczby adresów.</summary>
         public static TimeSpan EstimateDuration(int count, ScanOptions options)
         {
-            double perAddressMs = options.TimeoutMs * (options.Retries + 1) + (options.UseArp ? ArpWaitMs : 0);
+            double perAddressMs = options.TimeoutMs * (options.Retries + 1) + (options.UseArp ? ArpWaitMs : 0)
+                                  + (options.Ports.Count > 0 ? options.TimeoutMs * Math.Ceiling(options.Ports.Count / 512.0) : 0);
             int parallel = Math.Max(1, Math.Min(options.Parallelism, count));
             return TimeSpan.FromMilliseconds(Math.Ceiling(count / (double)parallel) * perAddressMs);
         }
