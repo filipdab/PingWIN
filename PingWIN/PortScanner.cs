@@ -113,22 +113,22 @@ namespace PingWIN
             CancellationToken cancellation)
         {
             var result = new PortScanResult();
-            Task<PortState>[] checks = ports.Select(p => CheckAsync(address, p, timeoutMs, cancellation)).ToArray();
-            PortState[] states = await Task.WhenAll(checks).ConfigureAwait(false);
+            Task<TcpState>[] checks = ports.Select(p => CheckAsync(address, p, timeoutMs, cancellation)).ToArray();
+            TcpState[] states = await Task.WhenAll(checks).ConfigureAwait(false);
 
             for (int i = 0; i < states.Length; i++)
             {
-                if (states[i] == PortState.Open)
+                if (states[i] == TcpState.Open)
                     result.Open.Add(ports[i]);
-                if (states[i] != PortState.NoAnswer)
+                if (states[i] != TcpState.NoAnswer)
                     result.Alive = true;
             }
             return result;
         }
 
-        private enum PortState { Open, Refused, NoAnswer }
+        private enum TcpState { Open, Refused, NoAnswer }
 
-        private static async Task<PortState> CheckAsync(IPAddress address, int port, int timeoutMs,
+        private static async Task<TcpState> CheckAsync(IPAddress address, int port, int timeoutMs,
             CancellationToken cancellation)
         {
             try
@@ -137,7 +137,7 @@ namespace PingWIN
             }
             catch (OperationCanceledException)
             {
-                return PortState.NoAnswer;
+                return TcpState.NoAnswer;
             }
 
             var client = new TcpClient(address.AddressFamily);
@@ -149,20 +149,20 @@ namespace PingWIN
                 {
                     // Brak odpowiedzi w czasie – zamknięcie gniazda przerywa próbę; wyjątek z niej ignorujemy.
                     _ = connect.ContinueWith(t => { _ = t.Exception; }, TaskScheduler.Default);
-                    return PortState.NoAnswer;
+                    return TcpState.NoAnswer;
                 }
 
                 await connect.ConfigureAwait(false);
-                return PortState.Open;
+                return TcpState.Open;
             }
             catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused)
             {
-                return PortState.Refused;
+                return TcpState.Refused;
             }
             catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException
                                        || ex is OperationCanceledException)
             {
-                return PortState.NoAnswer;
+                return TcpState.NoAnswer;
             }
             finally
             {

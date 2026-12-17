@@ -41,6 +41,32 @@ namespace PingWIN
         public string Mac { get; set; }
         public DateTime MacCheckedUtc { get; set; }
 
+        /// <summary>Nazwa z rekordu PTR w DNS (np. „SERWER01.firma.local”) i czas ostatniego sprawdzenia.</summary>
+        public string DnsName { get; set; }
+        public DateTime DnsCheckedUtc { get; set; }
+        public bool DnsBusy { get; set; }
+
+        /// <summary>
+        /// Nazwa nie została wpisana ręcznie – program sam ustawia ją z DNS
+        /// i aktualizuje, gdy w DNS się zmieni.
+        /// </summary>
+        public bool AutoName { get; set; }
+
+        /// <summary>Pierwsza część nazwy DNS: „SERWER01.firma.local” → „SERWER01”.</summary>
+        public static string ShortName(string dnsName)
+        {
+            if (string.IsNullOrEmpty(dnsName))
+                return dnsName;
+            int dot = dnsName.IndexOf('.');
+            return dot > 0 ? dnsName.Substring(0, dot) : dnsName;
+        }
+
+        /// <summary>Czy ręcznie wpisana nazwa różni się od nazwy w DNS (porównanie bez domeny i wielkości liter).</summary>
+        public bool NameDiffersFromDns =>
+            !string.IsNullOrEmpty(DnsName)
+            && !string.Equals(Name, Address, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(ShortName(Name), ShortName(DnsName), StringComparison.OrdinalIgnoreCase);
+
         public int Sent { get; private set; }
         public int Received { get; private set; }
         public long? LastRtt { get; private set; }

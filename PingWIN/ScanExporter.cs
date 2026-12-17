@@ -19,10 +19,19 @@ namespace PingWIN
         public static void ExportCsv(string path, IEnumerable<ScanResult> results)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("Adres IP;Status;Wykryto przez;Czas [ms];Nazwa DNS;MAC;Producent;Otwarte porty");
-            foreach (ScanResult r in results)
+            List<ScanResult> list = results.ToList();
+            bool withSnmp = list.Any(r => r.Ports != null);
+            List<int> snmpIndexes = Enumerable.Range(0, PortChecker.ImportantPorts.Length)
+                .Where(i => PortChecker.ImportantPorts[i].Udp).ToList();
+
+            var header = new List<string> { "Adres IP", "Status", "Wykryto przez", "Czas [ms]", "Nazwa DNS", "MAC", "Producent", "Otwarte porty" };
+            if (withSnmp)
+                header.AddRange(snmpIndexes.Select(i => PortChecker.ImportantPorts[i].Label));
+            sb.AppendLine(string.Join(";", header.Select(CsvField)));
+
+            foreach (ScanResult r in list)
             {
-                sb.AppendLine(string.Join(";", new[]
+                var fields = new List<string>
                 {
                     r.Address.ToString(),
                     r.StatusText,
@@ -32,7 +41,13 @@ namespace PingWIN
                     r.Mac ?? string.Empty,
                     MacVendors.Lookup(r.Mac) ?? string.Empty,
                     string.Join(" ", r.OpenPorts)
-                }.Select(CsvField)));
+                };
+                if (withSnmp)
+                {
+                    fields.AddRange(snmpIndexes.Select(i =>
+                        r.Ports == null ? string.Empty : PortChecker.Describe(r.Ports[i])));
+                }
+                sb.AppendLine(string.Join(";", fields.Select(CsvField)));
             }
             File.WriteAllText(path, sb.ToString(), Utf8Bom);
         }
@@ -58,6 +73,7 @@ namespace PingWIN
         {
             int occupied = results.Count(r => r.Status == ScanStatus.Occupied);
             int free = results.Count(r => r.Status == ScanStatus.Free);
+            bool withPorts = results.Any(r => r.Ports != null);
 
             var sb = new StringBuilder();
             sb.AppendLine("<!DOCTYPE html>");
@@ -92,7 +108,8 @@ namespace PingWIN
                   .Append("<td>").Append(Html(r.HostName)).Append("</td>")
                   .Append("<td class=\"mono\">").Append(Html(r.Mac)).Append("</td>")
                   .Append("<td>").Append(Html(MacVendors.Lookup(r.Mac))).Append("</td>")
-                  .Append("<td>").Append(Html(r.PortsText)).Append("</td>")
+                  .Append("<td title=\"").Append(Html(PortChecker.Details(r.Ports))).Append("\">")
+                  .Append(Html(r.PortsText)).Append("</td>")
                   .AppendLine("</tr>");
             }
 

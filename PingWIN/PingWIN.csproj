@@ -63,6 +63,7 @@
     <Compile Include="MacVendors.cs" />
     <Compile Include="PortScanner.cs" />
     <Compile Include="NetworkScanner.cs" />
+    <Compile Include="PortChecker.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="ScanExporter.cs" />
     <Compile Include="ScanView.cs">

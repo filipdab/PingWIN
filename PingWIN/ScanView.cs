@@ -30,6 +30,7 @@ namespace PingWIN
         private readonly CheckBox chkDns;
         private readonly CheckBox chkShowFree;
         private readonly CheckBox chkPorts;
+        private readonly CheckBox chkSnmp;
         private readonly TextBox txtPorts;
         private readonly Button btnPresets;
         private readonly CheckBox chkPortsForAll;
@@ -121,7 +122,7 @@ namespace PingWIN
                 "W sieci lokalnej wykrywa też komputery, które blokują ping (np. Windows z zaporą),\n" +
                 "i odczytuje adres MAC. Nie działa dla sieci za routerem.");
             chkDns = MakeCheckBox("Nazwy DNS", settings.GetBool("Scan.Dns", true));
-            toolTip.SetToolTip(chkDns, "Odczyt nazwy hosta (reverse DNS) dla zajętych adresów");
+            toolTip.SetToolTip(chkDns, "Nazwa hosta z rekordu PTR w DNS (jak Resolve-DnsName) dla zajętych adresów");
 
             btnScan = MakeButton("▶  Skanuj", StartColor, Color.White, bold: true);
             btnScan.Margin = new Padding(0, 0, 24, 0);
@@ -182,11 +183,17 @@ namespace PingWIN
                 "Wolniej, ale znajduje hosty, które blokują ping, a mają otwarty port (lub odrzucają połączenie)\n" +
                 "– np. w innych podsieciach, gdzie nie działa ARP.");
 
+            chkSnmp = MakeCheckBox("SNMP (UDP 161/162)", settings.GetBool("Scan.Snmp", false));
+            toolTip.SetToolTip(chkSnmp,
+                "SNMP 161/udp i SNMP Trap 162/udp – dla zajętych adresów; „SNMP?” oznacza brak odpowiedzi:\n" +
+                "usługa może działać (milczy na pusty pakiet) albo zapora odrzuca ruch.\n" +
+                "Program nie wysyła zapytań SNMP z nazwą społeczności. Wydłuża skanowanie o jeden timeout na adres.");
+
             chkPorts.CheckedChanged += (s, e) => UpdatePortControls();
 
             var flowPorts = MakeFlow(DockStyle.Top);
             flowPorts.Padding = new Padding(0, 4, 0, 0);
-            flowPorts.Controls.AddRange(new Control[] { chkPorts, txtPorts, btnPresets, chkPortsForAll });
+            flowPorts.Controls.AddRange(new Control[] { chkPorts, txtPorts, btnPresets, chkPortsForAll, chkSnmp });
 
             List<LocalSubnet> subnets = NetworkScanner.GetLocalSubnets();
             var lblHint = new Label
@@ -259,6 +266,8 @@ namespace PingWIN
             grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
             grid.DefaultCellStyle.Padding = new Padding(8, 0, 0, 0);
             grid.Columns.AddRange(colIp, colStatus, colMethod, colRtt, colName, colMac, colVendor, colPorts);
+            grid.ShowCellToolTips = true;
+            grid.CellToolTipTextNeeded += grid_CellToolTipTextNeeded;
             grid.CellValueNeeded += grid_CellValueNeeded;
             grid.CellFormatting += grid_CellFormatting;
             grid.CellMouseDown += grid_CellMouseDown;
@@ -365,6 +374,7 @@ namespace PingWIN
             settings.Set("Scan.Dns", chkDns.Checked);
             settings.Set("Scan.ShowFree", chkShowFree.Checked);
             settings.Set("Scan.Ports", chkPorts.Checked);
+            settings.Set("Scan.Snmp", chkSnmp.Checked);
             settings.Set("Scan.PortList", txtPorts.Text.Trim());
             settings.Set("Scan.PortsForAll", chkPortsForAll.Checked);
         }
@@ -372,7 +382,7 @@ namespace PingWIN
         private void UpdatePortControls()
         {
             bool idle = cancellation == null;
-            chkPorts.Enabled = idle;
+            chkPorts.Enabled = chkSnmp.Enabled = idle;
             txtPorts.Enabled = btnPresets.Enabled = chkPortsForAll.Enabled = idle && chkPorts.Checked;
         }
 
@@ -430,7 +440,8 @@ namespace PingWIN
                 UseArp = chkArp.Checked,
                 ResolveNames = chkDns.Checked,
                 Ports = ports,
-                PortsForAll = chkPortsForAll.Checked
+                PortsForAll = chkPortsForAll.Checked,
+                CheckSnmp = chkSnmp.Checked
             };
 
             if (addresses.Count > IpRange.ConfirmThreshold &&
@@ -500,7 +511,7 @@ namespace PingWIN
                 return;
 
             doneCount++;
-            if (result.OpenPorts.Count > 0)
+            if (result.HasOpenPorts)
                 withPortsCount++;
             if (result.Status == ScanStatus.Occupied)
                 occupiedCount++;
@@ -536,7 +547,7 @@ namespace PingWIN
 
             bool showFree = chkShowFree.Checked;
             visible = chkOnlyOpen.Checked
-                ? results.Where(r => r.OpenPorts.Count > 0).ToList()
+                ? results.Where(r => r.HasOpenPorts).ToList()
                 : results.Where(r => r.Status == ScanStatus.Occupied || (showFree && r.Status == ScanStatus.Free)).ToList();
 
             if (grid.RowCount != visible.Count)
@@ -547,7 +558,7 @@ namespace PingWIN
             progress.Value = total == 0 ? 0 : (double)doneCount / total;
 
             string counts = $"Zajęte: {occupiedCount}   ·   Wolne: {freeCount}";
-            if (scanOptions != null && scanOptions.Ports.Count > 0)
+            if (scanOptions != null && (scanOptions.Ports.Count > 0 || scanOptions.CheckSnmp))
                 counts += $"   ·   Z otwartymi portami: {withPortsCount}";
             if (cancellation != null)
             {
@@ -625,7 +636,14 @@ namespace PingWIN
             else if (e.ColumnIndex == colName.Index) e.Value = r.HostName ?? "—";
             else if (e.ColumnIndex == colMac.Index) e.Value = r.Mac ?? "—";
             else if (e.ColumnIndex == colVendor.Index) e.Value = MacVendors.Lookup(r.Mac) ?? (r.Mac != null ? "nieznany" : "—");
-            else if (e.ColumnIndex == colPorts.Index) e.Value = r.OpenPorts.Count > 0 ? r.PortsText : string.Empty;
+            else if (e.ColumnIndex == colPorts.Index) e.Value = r.PortsText;
+        }
+
+        private void grid_CellToolTipTextNeeded(object sender, DataGridViewCellToolTipTextNeededEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.RowIndex >= visible.Count || e.ColumnIndex != colPorts.Index)
+                return;
+            e.ToolTipText = PortChecker.Details(visible[e.RowIndex].Ports);
         }
 
         private void grid_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
@@ -692,7 +710,7 @@ namespace PingWIN
         /// <summary>Linie „adres: 22 SSH, 80 HTTP” dla zaznaczonych wierszy z otwartymi portami.</summary>
         private void CopySelectedPorts()
         {
-            List<string> lines = SelectedResults().Where(r => r.OpenPorts.Count > 0)
+            List<string> lines = SelectedResults().Where(r => r.HasOpenPorts)
                 .Select(r => r.Address + ": " + r.PortsText)
                 .ToList();
             if (lines.Count > 0)

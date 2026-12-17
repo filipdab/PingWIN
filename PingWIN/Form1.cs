@@ -20,6 +20,7 @@ namespace PingWIN
         private const int SlowThresholdMs = 150;
         private const int DnsTimeoutMs = 3000;
         private static readonly TimeSpan DnsCacheTime = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan ReverseDnsRefresh = TimeSpan.FromMinutes(10);
         private const int EM_SETCUEBANNER = 0x1501;
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
 
@@ -52,6 +53,10 @@ namespace PingWIN
         private Button tabScan;
         private bool scanTabActive;
 
+        private DataGridViewTextBoxColumn colDns;
+        private ToolStripMenuItem menuNameFromDns;
+        private ToolStripMenuItem menuCheckPorts;
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
 
@@ -71,9 +76,16 @@ namespace PingWIN
             CreateTabs();
 
             CreateMacColumn();
+            CreateDnsColumn();
+            CreateExtraMenuItems();
+
             LoadHosts();
             _ = LoadMacVendorsAsync();
             UpdateButtons();
+
+            // Nazwy z DNS dla całej listy – w tle, nie blokuje otwierania okna.
+            foreach (HostEntry entry in hosts.ToList())
+                _ = RefreshDnsNameAsync(entry, force: false);
         }
 
         #region Cykl życia formularza
@@ -100,16 +112,17 @@ namespace PingWIN
             base.OnShown(e);
 
             // Skalowanie DPI zmienia szerokości kolumn, a tym samym ich wagi – przywracamy proporcje.
-            colStatus.FillWeight = 20;
-            colName.FillWeight = 15;
-            colAddress.FillWeight = 15;
-            colMac.FillWeight = 14;
+            colStatus.FillWeight = 15;
+            colName.FillWeight = 12;
+            colAddress.FillWeight = 12;
+            colDns.FillWeight = 14;
+            colMac.FillWeight = 12;
             colRtt.FillWeight = 8;
             colAvg.FillWeight = 8;
             colMinMax.FillWeight = 10;
             colLoss.FillWeight = 7;
             colSentReceived.FillWeight = 9;
-            colHistory.FillWeight = 22;
+            colHistory.FillWeight = 19;
 
             grid.ClearSelection();
             txtAddress.Focus();
@@ -384,7 +397,11 @@ namespace PingWIN
                 return null;
             }
 
-            var entry = new HostEntry(name.Length > 0 ? name : address, address);
+            // Bez wpisanej nazwy program sam weźmie ją z DNS, gdy tylko ją pozna.
+            var entry = new HostEntry(name.Length > 0 ? name : address, address)
+            {
+                AutoName = name.Length == 0 || string.Equals(name, address, StringComparison.OrdinalIgnoreCase)
+            };
             hosts.Add(entry);
 
             int index = grid.Rows.Add();
@@ -538,6 +555,7 @@ namespace PingWIN
             {
                 UpdateRow(row);
                 lblSummary.Invalidate();
+                _ = RefreshDnsNameAsync(entry, force: false);
             }
         }
 
@@ -646,6 +664,159 @@ namespace PingWIN
 
         #endregion
 
+        #region Nazwy z DNS i porty
+
+        private void CreateDnsColumn()
+        {
+            colDns = new DataGridViewTextBoxColumn
+            {
+                HeaderText = "NAZWA W DNS",
+                MinimumWidth = Scale(70),
+                ReadOnly = true,
+                SortMode = DataGridViewColumnSortMode.NotSortable
+            };
+            grid.Columns.Insert(colAddress.Index + 1, colDns);
+        }
+
+        private void CreateExtraMenuItems()
+        {
+            menuNameFromDns = new ToolStripMenuItem("Ustaw nazwę z DNS");
+            menuNameFromDns.Click += async (s, e) => await SetNamesFromDnsAsync();
+            menuCheckPorts = new ToolStripMenuItem("Sprawdź porty (SSH, RDP, SNMP)");
+            menuCheckPorts.Click += async (s, e) => await CheckPortsOfSelectedAsync();
+
+            int index = gridMenu.Items.IndexOf(menuSeparator);
+            gridMenu.Items.Insert(index, menuCheckPorts);
+            gridMenu.Items.Insert(index, menuNameFromDns);
+        }
+
+        /// <summary>Adres IP hosta: wpisany wprost albo ustalony z nazwy.</summary>
+        private static IPAddress KnownAddress(HostEntry entry)
+        {
+            IPAddress address;
+            return IPAddress.TryParse(entry.Address, out address) ? address : entry.ResolvedAddress;
+        }
+
+        /// <summary>
+        /// Odczyt rekordu PTR (co 10 minut). Dla hostów bez ręcznie wpisanej nazwy ustawia też nazwę;
+        /// przy ręcznej nazwie innej niż w DNS kolumna „NAZWA W DNS” zmienia kolor.
+        /// </summary>
+        private async Task RefreshDnsNameAsync(HostEntry entry, bool force)
+        {
+            if (entry.DnsBusy || (!force && DateTime.UtcNow - entry.DnsCheckedUtc < ReverseDnsRefresh))
+                return;
+
+            IPAddress address = KnownAddress(entry);
+            if (address == null)
+            {
+                try
+                {
+                    address = await ResolveTargetAsync(entry);
+                }
+                catch (Exception ex) when (ex is SocketException || ex is TimeoutException)
+                {
+                    return;
+                }
+            }
+
+            entry.DnsBusy = true;
+            try
+            {
+                entry.DnsName = await NetworkScanner.ReverseLookupAsync(address);
+                entry.DnsCheckedUtc = DateTime.UtcNow;
+            }
+            finally
+            {
+                entry.DnsBusy = false;
+            }
+
+            if (entry.AutoName && entry.DnsName != null)
+            {
+                string shortName = HostEntry.ShortName(entry.DnsName);
+                if (entry.Name != shortName)
+                {
+                    entry.Name = shortName;
+                    SaveHosts();
+                }
+            }
+
+            DataGridViewRow row = FindRow(entry);
+            if (row != null)
+                UpdateRow(row);
+        }
+
+        private async Task SetNamesFromDnsAsync()
+        {
+            List<HostEntry> selected = SelectedHosts().ToList();
+            await Task.WhenAll(selected.Select(h => RefreshDnsNameAsync(h, force: true)));
+
+            List<HostEntry> withoutPtr = selected.Where(h => h.DnsName == null).ToList();
+            foreach (HostEntry entry in selected.Where(h => h.DnsName != null))
+            {
+                entry.Name = HostEntry.ShortName(entry.DnsName);
+                entry.AutoName = true;
+                DataGridViewRow row = FindRow(entry);
+                if (row != null)
+                    UpdateRow(row);
+            }
+            SaveHosts();
+
+            if (withoutPtr.Count > 0)
+            {
+                MessageBox.Show(this,
+                    "Brak rekordu PTR w DNS dla:\n\n" + string.Join("\n", withoutPtr.Select(h => $"{h.Name} ({h.Address})")),
+                    "PingWIN", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
+        private async Task CheckPortsOfSelectedAsync()
+        {
+            List<HostEntry> selected = SelectedHosts().Take(20).ToList();
+            if (selected.Count == 0)
+                return;
+
+            string subtitle = lblSubtitle.Text;
+            lblSubtitle.Text = "Sprawdzanie portów…";
+            menuCheckPorts.Enabled = false;
+            int timeout = Math.Max(1000, (int)numTimeout.Value);
+
+            try
+            {
+                string[] reports = await Task.WhenAll(selected.Select(async h =>
+                {
+                    string header = h.Name == h.Address ? h.Address : $"{h.Name} ({h.Address})";
+                    try
+                    {
+                        IPAddress address = await ResolveTargetAsync(h);
+                        PortState[] states = await PortChecker.CheckAsync(address, timeout);
+                        string ip = h.Address == address.ToString() ? string.Empty : $" → {address}";
+                        return header + ip + Environment.NewLine + Indent(PortChecker.Details(states));
+                    }
+                    catch (Exception ex) when (ex is SocketException || ex is TimeoutException)
+                    {
+                        return header + Environment.NewLine + "    nie udało się ustalić adresu: " + ex.Message;
+                    }
+                }));
+
+                MessageBox.Show(this,
+                    string.Join(Environment.NewLine + Environment.NewLine, reports) + Environment.NewLine + Environment.NewLine +
+                    "„otwarty lub filtrowany” (UDP) – brak odpowiedzi na pusty pakiet: usługa może działać albo zapora go odrzuca.",
+                    "PingWIN – porty", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            finally
+            {
+                lblSubtitle.Text = subtitle;
+                menuCheckPorts.Enabled = true;
+            }
+        }
+
+        private static string Indent(string text)
+        {
+            return "    " + text.Replace(Environment.NewLine, Environment.NewLine + "    ");
+        }
+
+        #endregion
+
         #region Pozostałe akcje
 
         private void btnReset_Click(object sender, EventArgs e)
@@ -703,6 +874,10 @@ namespace PingWIN
             string newName = Convert.ToString(row.Cells[colName.Index].Value)?.Trim();
 
             entry.Name = string.IsNullOrEmpty(newName) ? entry.Address : newName;
+            entry.AutoName = string.IsNullOrEmpty(newName);
+            if (entry.AutoName && entry.DnsName != null)
+                entry.Name = HostEntry.ShortName(entry.DnsName);
+            UpdateRow(row);
             row.Cells[colName.Index].Value = entry.Name;
             SaveHosts();
         }
@@ -754,6 +929,15 @@ namespace PingWIN
             Color macColor = h.Mac == null ? Theme.MutedText : vendor == MacVendors.RandomMacLabel ? Theme.Slow : Theme.Text;
             row.Cells[colMac.Index].Style.ForeColor = macColor;
             row.Cells[colMac.Index].Style.SelectionForeColor = macColor;
+
+            DataGridViewCell dnsCell = row.Cells[colDns.Index];
+            dnsCell.Value = h.DnsName ?? (h.DnsCheckedUtc == default(DateTime) ? "…" : "—");
+            Color dnsColor = h.NameDiffersFromDns ? Theme.Slow : h.DnsName != null ? Theme.Text : Theme.MutedText;
+            dnsCell.Style.ForeColor = dnsColor;
+            dnsCell.Style.SelectionForeColor = dnsColor;
+            dnsCell.ToolTipText = h.NameDiffersFromDns
+                ? $"Nazwa „{h.Name}” różni się od nazwy w DNS: {h.DnsName}.\nPrawy przycisk → „Ustaw nazwę z DNS”."
+                : h.DnsName != null ? "Rekord PTR w DNS" : "Brak rekordu PTR w DNS";
             row.Cells[colRtt.Index].Value = h.LastRtt.HasValue ? h.LastRtt + " ms" : "—";
             row.Cells[colAvg.Index].Value = hasData ? $"{h.AverageRtt:0} ms" : "—";
             row.Cells[colMinMax.Index].Value = hasData ? $"{h.MinRtt} / {h.MaxRtt} ms" : "—";

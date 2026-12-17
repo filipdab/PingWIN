@@ -40,7 +40,26 @@ namespace PingWIN
         /// <summary>Otwarte porty TCP (pusta lista, gdy porty nie były sprawdzane albo żaden nie jest otwarty).</summary>
         public List<int> OpenPorts { get; set; } = new List<int>();
 
-        public string PortsText => PortScanner.Describe(OpenPorts);
+        /// <summary>Stany portów SNMP (kolejność jak w PortChecker.ImportantPorts) albo null, gdy nie sprawdzano.</summary>
+        public PortState[] Ports { get; set; }
+
+        /// <summary>Otwarte porty TCP z nazwą usługi, a po nich wynik SNMP, np. „22 SSH, 80 HTTP, SNMP?”.</summary>
+        public string PortsText
+        {
+            get
+            {
+                var parts = new List<string>();
+                if (OpenPorts.Count > 0)
+                    parts.Add(PortScanner.Describe(OpenPorts));
+                string snmp = Ports == null ? null : PortChecker.Summary(Ports);
+                if (!string.IsNullOrEmpty(snmp) && snmp != "brak" && snmp != "—")
+                    parts.Add(snmp);
+                return string.Join(", ", parts);
+            }
+        }
+
+        /// <summary>Czy jest choć jeden port na pewno otwarty („SNMP?” bez odpowiedzi się nie liczy).</summary>
+        public bool HasOpenPorts => OpenPorts.Count > 0 || (Ports != null && Ports.Contains(PortState.Open));
 
         public string StatusText
         {
@@ -67,6 +86,8 @@ namespace PingWIN
         public List<int> Ports { get; set; } = new List<int>();
         /// <summary>Sprawdzać porty także na adresach, które nie odpowiedziały na ping ani ARP.</summary>
         public bool PortsForAll { get; set; }
+        /// <summary>Sprawdzanie SNMP 161/udp i SNMP Trap 162/udp na zajętych adresach.</summary>
+        public bool CheckSnmp { get; set; }
     }
 
     /// <summary>
@@ -265,6 +286,16 @@ namespace PingWIN
         /// </summary>
         private static readonly SemaphoreSlim DnsSlots = new SemaphoreSlim(8);
 
+        private const ushort DNS_TYPE_PTR = 12;
+        private const int DnsFreeRecordList = 1;
+
+        [DllImport("dnsapi.dll", EntryPoint = "DnsQuery_W", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int DnsQuery(string name, ushort type, uint options, IntPtr extra,
+            out IntPtr results, IntPtr reserved);
+
+        [DllImport("dnsapi.dll", ExactSpelling = true)]
+        private static extern void DnsRecordListFree(IntPtr recordList, int freeType);
+
         [DllImport("iphlpapi.dll", ExactSpelling = true)]
         private static extern int SendARP(uint destIp, uint srcIp, byte[] macAddress, ref uint macAddressLength);
 
@@ -393,8 +424,14 @@ namespace PingWIN
                 return;
             }
 
+            if (options.CheckSnmp && !cancellation.IsCancellationRequested)
+            {
+                // UDP tylko dla zajętych – przy nieistniejącym hoście cisza nic by nie znaczyła.
+                result.Ports = await PortChecker.CheckAsync(result.Address, options.TimeoutMs, tcp: false, udp: true);
+            }
+
             if (options.ResolveNames)
-                result.HostName = await ResolveNameAsync(result.Address);
+                result.HostName = await ReverseLookupAsync(result.Address);
         }
 
         internal static Task<string> ResolveMacAsync(IPAddress address)
@@ -474,25 +511,76 @@ namespace PingWIN
         public static TimeSpan EstimateDuration(int count, ScanOptions options)
         {
             double perAddressMs = options.TimeoutMs * (options.Retries + 1) + (options.UseArp ? ArpWaitMs : 0)
-                                  + (options.Ports.Count > 0 ? options.TimeoutMs * Math.Ceiling(options.Ports.Count / 512.0) : 0);
+                                  + (options.Ports.Count > 0 ? options.TimeoutMs * Math.Ceiling(options.Ports.Count / 512.0) : 0)
+                                  + (options.CheckSnmp ? options.TimeoutMs : 0);
             int parallel = Math.Max(1, Math.Min(options.Parallelism, count));
             return TimeSpan.FromMilliseconds(Math.Ceiling(count / (double)parallel) * perAddressMs);
         }
 
-        private static async Task<string> ResolveNameAsync(IPAddress address)
+        /// <summary>
+        /// Nazwa hosta z rekordu PTR w DNS (to samo, co pokazuje Resolve-DnsName), bez końcowej kropki,
+        /// np. „SERWER01.firma.local”. Zwraca null, gdy rekordu nie ma albo DNS nie odpowiedział w 2 s.
+        /// </summary>
+        public static async Task<string> ReverseLookupAsync(IPAddress address)
         {
-            Task<IPHostEntry> lookup = RunDnsAsync(() => Dns.GetHostEntry(address), DnsTimeoutMs);
+            Task<string> lookup = RunDnsAsync(() => QueryPtr(address), DnsTimeoutMs);
             if (await Task.WhenAny(lookup, Task.Delay(DnsTimeoutMs)) != lookup)
                 return null;
 
             try
             {
-                string name = (await lookup).HostName;
+                string name = await lookup;
                 return string.IsNullOrEmpty(name) || name == address.ToString() ? null : name;
             }
             catch (Exception ex) when (ex is SocketException || ex is ArgumentException || ex is TimeoutException)
             {
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Zapytanie wprost o rekord PTR przez DnsQuery (dnsapi.dll). Dns.GetHostEntry z .NET Framework
+        /// po odczycie PTR robi jeszcze zapytanie w drugą stronę i sięga po NetBIOS/LLMNR – bywa wolne
+        /// i potrafi zwrócić inną nazwę niż ta zapisana w DNS.
+        /// </summary>
+        private static string QueryPtr(IPAddress address)
+        {
+            if (address.AddressFamily != AddressFamily.InterNetwork)
+                return Dns.GetHostEntry(address).HostName;
+
+            byte[] b = address.GetAddressBytes();
+            string query = $"{b[3]}.{b[2]}.{b[1]}.{b[0]}.in-addr.arpa";
+
+            IntPtr records;
+            try
+            {
+                if (DnsQuery(query, DNS_TYPE_PTR, 0, IntPtr.Zero, out records, IntPtr.Zero) != 0)
+                    return null; // np. 9003 – brak rekordu
+            }
+            catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
+            {
+                return Dns.GetHostEntry(address).HostName; // Poza Windows – zwykła metoda .NET.
+            }
+
+            try
+            {
+                // Układ DNS_RECORD: pNext, pName, wType (ushort), wDataLength, Flags, dwTtl, dwReserved, Data.
+                int typeOffset = 2 * IntPtr.Size;
+                int dataOffset = 2 * IntPtr.Size + 16;
+                for (IntPtr record = records; record != IntPtr.Zero; record = Marshal.ReadIntPtr(record))
+                {
+                    if ((ushort)Marshal.ReadInt16(record, typeOffset) != DNS_TYPE_PTR)
+                        continue;
+
+                    string name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(record, dataOffset));
+                    if (!string.IsNullOrEmpty(name))
+                        return name.TrimEnd('.');
+                }
+                return null;
+            }
+            finally
+            {
+                DnsRecordListFree(records, DnsFreeRecordList);
             }
         }
 

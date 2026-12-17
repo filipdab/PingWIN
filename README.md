@@ -15,6 +15,8 @@ Monitor dostępności hostów w czasie rzeczywistym dla Windows – prosta aplik
 - **Skanowanie sieci** – sprawdzenie, które adresy w podsieci są zajęte, a które wolne, z eksportem do CSV, TXT i HTML
 - Skanowanie **portów TCP** z gotowymi zestawami (WWW, zdalny dostęp, routery MikroTik, IoT, drukarki, bazy danych…)
 - Zapamiętywanie ustawień (interwał, timeout, położenie okna) w pliku `PingWIN.settings.ini` obok programu
+- Kolumna **NAZWA W DNS** – nazwa z rekordu PTR; gdy ręcznie wpisana nazwa różni się od DNS, kolumna podświetla się na pomarańczowo, a menu kontekstowe ma „Ustaw nazwę z DNS”. Hosty dodane bez nazwy dostają ją z DNS automatycznie
+- Menu kontekstowe **Sprawdź porty (SSH, RDP, SNMP)** dla zaznaczonych hostów
 - Ciemny pasek tytułu w Windows 10 (20H1+) i Windows 11
 
 ## Wymagania
@@ -65,10 +67,11 @@ Obsługiwane zapisy zakresu (kilka zakresów można rozdzielić przecinkiem):
 | `192.168.1.5` | pojedynczy adres |
 
 - Adres jest **zajęty**, gdy odpowie na ping (ICMP) albo – w sieci lokalnej – na zapytanie **ARP**. Dzięki ARP wykrywane są też komputery z zaporą blokującą ping; przy okazji odczytywany jest adres MAC.
-- Opcjonalnie odczytywana jest nazwa hosta z DNS (reverse lookup).
+- Opcjonalnie odczytywana jest nazwa hosta z rekordu PTR w DNS (to samo, co pokazuje `Resolve-DnsName`).
 - Z adresu MAC rozpoznawany jest **producent** karty sieciowej (kolumna PRODUCENT, także w eksporcie CSV i HTML). Bazę producentów – plik `manuf` z projektu Wireshark – program pobiera przy pierwszym skanowaniu do `PingWIN.manuf.txt` obok ustawień i odświeża co 60 dni. Adresy losowe (prywatne), których używają telefony i laptopy, są oznaczone na pomarańczowo.
 - **Porty TCP** (opcja): dla każdego zajętego adresu sprawdzane są podane porty, np. `22, 80, 443, 8000-8100` (najwyżej 4096). Przycisk **Gotowe zestawy** wstawia typowe listy: podstawowe, WWW, zdalny dostęp, udostępnianie plików, routery (m.in. Winbox i API MikroTika), IoT / przemysł (Modbus, MQTT, RTSP…), drukarki, bazy danych, pierwsze 1024. Wynik trafia do kolumny **OTWARTE PORTY** z nazwą usługi i do eksportów CSV / HTML; filtr **Tylko z otwartymi portami** pokazuje same takie hosty.
 - Z opcją „także adresy bez odpowiedzi na ping” porty są sprawdzane na wszystkich adresach – otwarty port albo odrzucone połączenie (RST) też oznacza, że adres jest zajęty (metoda „TCP”). Tak znajdziesz hosty blokujące ping w innych podsieciach, gdzie ARP nie działa.
+- Opcja **SNMP (UDP 161/162)** sprawdza na zajętych adresach **SNMP 161/udp** i **SNMP Trap 162/udp**. „SNMP?” oznacza brak odpowiedzi na pusty pakiet UDP – usługa może działać albo zapora go odrzuca (program nie wysyła zapytań SNMP z nazwą społeczności).
 - Liczba równoczesnych sprawdzeń, timeout i liczba powtórek są regulowane; skanowanie można anulować.
 - Eksport: **CSV** (średnik, UTF-8 z BOM – otwiera się od razu w polskim Excelu), **TXT** (dwa pliki: `…_zajete.txt` i `…_wolne.txt`, jeden adres w linii) oraz **raport HTML**.
 - Przycisk **Dodaj zajęte do monitora** (lub menu kontekstowe na zaznaczonych wierszach) przenosi znalezione hosty na główną listę.
